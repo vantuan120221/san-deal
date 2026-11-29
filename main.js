@@ -1,7 +1,7 @@
 "ui";
 // Săn Deal — canh 1 sản phẩm trong danh sách live TikTok Shop, đủ điều kiện thì mua.
 // Chỉ thao tác giao diện như người bấm. Dừng khi đã sang app MoMo (người dùng tự xác nhận).
-var VERSION = "0.5.2";
+var VERSION = "0.5.3";
 var TIKTOK = ["com.ss.android.ugc.trill", "com.zhiliaoapp.musically"];
 var MOMO = "com.mservice.momotransfer";
 var DIR = context.getFilesDir().getAbsolutePath() + "/sandeal/diag/";
@@ -499,16 +499,18 @@ function finish(result) {
     ui.run(function () { if (fw) { fw.close(); fw = null; } });
 }
 
-// giá sản phẩm trên trang thanh toán (giá đơn vị, trước giảm theo phương thức thanh toán)
+// giá sản phẩm trên trang thanh toán = dòng giá ĐẦU TIÊN (trên cùng) cạnh ảnh sản phẩm.
+// Không lấy số nhỏ nhất: phí ship gạch (22.100đ), giảm giá (-46.400đ, OCR hay mất dấu "-")
+// nằm phía dưới và nhỏ hơn giá thật -> trước đây bị lấy nhầm nên giá cao vẫn đặt.
 function readCheckoutPrice() {
-    var ps = [];
-    // bắt đầu dưới dòng địa chỉ (có số điện thoại "85,498a" dễ bị đọc nhầm thành giá)
-    ocrRegion(shot(), W * 0.25, H * 0.16, W * 0.75, H * 0.36).forEach(function (ln) {
+    var best = null;
+    ocrRegion(shot(), W * 0.27, H * 0.16, W * 0.45, H * 0.3).forEach(function (ln) {
         var t = plain(ln.t);
-        if (/%|giam|tiet kiem|thang|-|\+84|\*|viet nam/.test(t)) return;  // bỏ % giảm, "-46.400", "x 12 tháng", địa chỉ
-        var p = parsePriceText(ln.t); if (p >= 1000) ps.push(p);
+        if (/%|giam|tiet kiem|thang|-|\+84|\*|viet nam|mien phi|ship/.test(t)) return;
+        var p = parsePriceText(ln.t);
+        if (p >= 1000 && (!best || ln.top < best.top)) best = { p: p, top: ln.top };
     });
-    return ps.length ? Math.min.apply(null, ps) : 0;          // giá gạch luôn cao hơn giá bán
+    return best ? best.p : 0;
 }
 
 // Chế độ nhanh: KHÔNG đụng danh sách / bảng chọn sản phẩm.
