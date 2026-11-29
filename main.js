@@ -1,7 +1,7 @@
 "ui";
 // Săn Deal — canh 1 sản phẩm trong danh sách live TikTok Shop, đủ điều kiện thì mua.
 // Chỉ thao tác giao diện như người bấm. Dừng khi đã sang app MoMo (người dùng tự xác nhận).
-var VERSION = "0.5.4";
+var VERSION = "0.5.5";
 var TIKTOK = ["com.ss.android.ugc.trill", "com.zhiliaoapp.musically"];
 var MOMO = "com.mservice.momotransfer";
 var DIR = context.getFilesDir().getAbsolutePath() + "/sandeal/diag/";
@@ -429,7 +429,7 @@ function checkout(cfg) {
     if (n0) { tap(n0); payName = "MoMo"; }
     while (running && !payName && tries < 5) {
         tries++;
-        fling(true); fling(true); sleep(300);
+        fling(true); fling(true); sleep(220);
         var ls = ocrRegion(shot(), 0, H * 0.15, W * 0.65, H * 0.7);
         var ln = findLine(ls, /momo/);
         if (ln) { tapXY(W * 0.92, (ln.top + ln.b) / 2); payName = "MoMo"; break; }
@@ -546,7 +546,7 @@ function fastPay(cfg) {
         var onCheckout = findLine(bl, /kich hoat|dat hang/) && findLine(bl, /tong/);
         if (!onCheckout) {
             if (last != "wait") { status("Chờ trang thanh toán" + lim + "..."); last = "wait"; }
-            sleep(80); continue;
+            sleep(20); continue;
         }
         if (cfg.price) {
             var p = readCheckoutPrice();
