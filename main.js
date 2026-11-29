@@ -1,7 +1,7 @@
 "ui";
 // Săn Deal — canh 1 sản phẩm trong danh sách live TikTok Shop, đủ điều kiện thì mua.
 // Chỉ thao tác giao diện như người bấm. Dừng khi đã sang app MoMo (người dùng tự xác nhận).
-var VERSION = "0.5.1";
+var VERSION = "0.5.2";
 var TIKTOK = ["com.ss.android.ugc.trill", "com.zhiliaoapp.musically"];
 var MOMO = "com.mservice.momotransfer";
 var DIR = context.getFilesDir().getAbsolutePath() + "/sandeal/diag/";
@@ -36,7 +36,7 @@ ui.layout(
             </radiogroup>
             <checkbox id="dry" text="CHẠY THỬ: làm hết nhưng KHÔNG bấm Đặt hàng"/>
             <button id="start" text="BẮT ĐẦU CANH" marginTop="12"/>
-            <button id="fast" text="⚡ CHỈ THANH TOÁN NHANH (tôi tự bấm Mua)"/>
+            <button id="fast" text="⚡ CHỈ THANH TOÁN NHANH (tôi tự vào trang thanh toán)"/>
             <button id="diag" text="Chẩn đoán màn hình (gửi qua Telegram cho Claude)"/>
             <text id="perm" textSize="13sp" textColor="#cc0000" marginTop="8"/>
             <text textSize="12sp" textColor="#888888" marginTop="12"
@@ -68,8 +68,7 @@ function getMode() {
     return "m_any";
 }
 
-// Chế độ nhanh: bạn tự bấm Mua (trên danh sách / trang SP); app lo chọn phân loại, MoMo/COD, Đặt hàng.
-// Có nhập giá tối đa thì chỉ đặt khi Tổng tiền ≤ giá đó.
+// Chế độ nhanh: bạn tự vào trang thanh toán; app chỉ đổi MoMo/COD + Đặt hàng khi giá ≤ giá tối đa.
 ui.fast.click(function () {
     if (!auto.service) { app.startActivity({ action: "android.settings.ACCESSIBILITY_SETTINGS" }); return; }
     if (!floaty.checkPermission()) { floaty.requestPermission(); return; }
@@ -396,7 +395,7 @@ function checkout(cfg) {
         var bl0 = ocrRegion(shot(), 0, H * 0.82, W, H * 0.18);
         if (findLine(bl0, /kich hoat|dat hang|tong \(/)) { ready = true; break; }
         // bảng chọn phân loại (màu sắc/size): giữ lựa chọn mặc định, bấm "Mua ngay"
-        var mn = findLine(bl0, /mua ngay/);
+        var mn = cfg.fast ? null : findLine(bl0, /mua ngay/);  // chế độ nhanh: không đụng bảng chọn SP
         if (mn && Date.now() - lastBuy > 700) {
             if (buyTaps >= 2) {
                 // bấm 2 lần chưa qua -> có thể chưa chọn phân loại: chọn ô đầu tiên rồi bấm lại
@@ -453,22 +452,6 @@ function checkout(cfg) {
         if (!order && !orderNode) sleep(60);
     }
     if (!order && !orderNode) return "Nút dưới cùng chưa thành 'Đặt hàng' (vẫn PayLater?) — dừng để an toàn";
-    if (cfg.fast && cfg.price > 0) {
-        var tot = 0, seen = [];
-        // Tổng nằm ngay trên nút Đặt hàng, bên phải
-        for (var k = 0; k < 3 && !tot; k++) {
-            seen = [];
-            ocrRegion(shot(), W * 0.4, H * 0.78, W * 0.6, H * 0.14).forEach(function (ln) {
-                seen.push(ln.t);
-                if (/%|tiet|kiem|thang/i.test(plain(ln.t))) return;   // bỏ "Tiết kiệm 75%"
-                var p = parsePriceText(ln.t); if (p >= 1000 && p > tot) tot = p;
-            });
-            if (!tot) sleep(150);
-        }
-        if (!tot) return "Không đọc được Tổng tiền — không đặt. Đọc thấy: " + seen.join(" / ");
-        if (tot > cfg.price) return "Tổng " + tot.toLocaleString() + "đ > " + cfg.price.toLocaleString() + "đ — KHÔNG đặt";
-        status("Tổng " + tot.toLocaleString() + "đ ≤ ngưỡng — đặt");
-    }
     if (cfg.dry) return "CHẠY THỬ OK: đã chọn " + payName + ", nút Đặt hàng sẵn sàng (không bấm) — " + (Date.now() - t) + "ms";
 
     status("Bấm Đặt hàng!");
@@ -516,19 +499,47 @@ function finish(result) {
     ui.run(function () { if (fw) { fw.close(); fw = null; } });
 }
 
+// giá sản phẩm trên trang thanh toán (giá đơn vị, trước giảm theo phương thức thanh toán)
+function readCheckoutPrice() {
+    var ps = [];
+    // bắt đầu dưới dòng địa chỉ (có số điện thoại "85,498a" dễ bị đọc nhầm thành giá)
+    ocrRegion(shot(), W * 0.25, H * 0.16, W * 0.75, H * 0.36).forEach(function (ln) {
+        var t = plain(ln.t);
+        if (/%|giam|tiet kiem|thang|-|\+84|\*|viet nam/.test(t)) return;  // bỏ % giảm, "-46.400", "x 12 tháng", địa chỉ
+        var p = parsePriceText(ln.t); if (p >= 1000) ps.push(p);
+    });
+    return ps.length ? Math.min.apply(null, ps) : 0;          // giá gạch luôn cao hơn giá bán
+}
+
+// Chế độ nhanh: KHÔNG đụng danh sách / bảng chọn sản phẩm.
+// Chỉ khi bạn đã vào TRANG THANH TOÁN và giá ≤ giá tối đa thì mới đổi sang MoMo/COD và bấm Đặt hàng.
 function fastPay(cfg) {
     running = true;
     openFloat();
     status("Cho phép chụp màn hình (chọn TOÀN MÀN HÌNH)...");
     if (!ensureCapture()) return finish("Cần quyền chụp màn hình — đã dừng");
-    status("Sẵn sàng" + (cfg.price ? " (Tổng ≤ " + cfg.price.toLocaleString() + "đ)" : "") +
-           " — bấm Mua trong TikTok, app làm phần còn lại");
-    var result = null;
+    var lim = cfg.price ? " (giá ≤ " + cfg.price.toLocaleString() + "đ)" : "";
+    status("Sẵn sàng" + lim + " — bạn tự vào trang thanh toán");
+    var result = null, last = "";
     while (running && !result) {
         if (!inTikTok()) { sleep(200); continue; }
         var bl = ocrRegion(shot(), 0, H * 0.82, W, H * 0.18);
-        if (findLine(bl, /mua ngay|kich hoat|dat hang|tong \(/)) { result = checkout(cfg); break; }
-        sleep(60);
+        var onCheckout = findLine(bl, /kich hoat|dat hang/) && findLine(bl, /tong/);
+        if (!onCheckout) {
+            if (last != "wait") { status("Chờ trang thanh toán" + lim + "..."); last = "wait"; }
+            sleep(80); continue;
+        }
+        if (cfg.price) {
+            var p = readCheckoutPrice();
+            if (!p) { if (last != "np") { status("Trang thanh toán: chưa đọc được giá — chờ"); last = "np"; } sleep(150); continue; }
+            if (p > cfg.price) {
+                var m = "Giá " + p.toLocaleString() + "đ > " + cfg.price.toLocaleString() + "đ — KHÔNG làm gì, chờ";
+                if (last != m) { status(m); last = m; }
+                sleep(200); continue;
+            }
+            status("Giá " + p.toLocaleString() + "đ ≤ ngưỡng — đổi PTTT + đặt");
+        }
+        result = checkout(cfg);
     }
     finish(result);
 }
