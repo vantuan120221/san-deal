@@ -1,7 +1,7 @@
 "ui";
 // Săn Deal — canh 1 sản phẩm trong danh sách live TikTok Shop, đủ điều kiện thì mua.
 // Chỉ thao tác giao diện như người bấm. Dừng khi đã sang app MoMo (người dùng tự xác nhận).
-var VERSION = "0.5.3";
+var VERSION = "0.5.4";
 var TIKTOK = ["com.ss.android.ugc.trill", "com.zhiliaoapp.musically"];
 var MOMO = "com.mservice.momotransfer";
 var DIR = context.getFilesDir().getAbsolutePath() + "/sandeal/diag/";
@@ -179,7 +179,8 @@ function shot() {
     }
 }
 
-function ocrBitmap(bmp, ox, oy) {
+function ocrBitmap(bmp, ox, oy, sc) {
+    sc = sc || 1;
     if (!_rec) _rec = com.google.mlkit.vision.text.TextRecognition.getClient(
         com.google.mlkit.vision.text.latin.TextRecognizerOptions.DEFAULT_OPTIONS);
     var res = com.google.android.gms.tasks.Tasks.await(
@@ -190,18 +191,28 @@ function ocrBitmap(bmp, ox, oy) {
         for (var j = 0; j < lines.size(); j++) {
             var ln = lines.get(j), b = ln.getBoundingBox();
             if (!b) continue;
-            out.push({ t: String(ln.getText()), l: b.left + ox, top: b.top + oy, r: b.right + ox, b: b.bottom + oy });
+            out.push({ t: String(ln.getText()), l: b.left / sc + ox, top: b.top / sc + oy, r: b.right / sc + ox, b: b.bottom / sc + oy });
         }
     }
     return out;
 }
-// đọc chữ trong 1 vùng của ảnh
-function ocrRegion(img, x, y, w, h) {
+// đọc chữ trong 1 vùng; vùng lớn thì thu nhỏ còn 1/2 (chữ trên TikTok đủ to) để nhanh gấp ~3 lần
+function ocrRegion(img, x, y, w, h, scale) {
     x = Math.max(0, Math.round(x)); y = Math.max(0, Math.round(y));
     w = Math.min(W - x, Math.round(w)); h = Math.min(H - y, Math.round(h));
     if (w < 10 || h < 10) return [];
-    var bmp = android.graphics.Bitmap.createBitmap(img.getBitmap(), x, y, w, h);
-    try { return ocrBitmap(bmp, x, y); } finally { bmp.recycle(); }
+    var sc = scale || (w * h > 200000 ? 0.5 : 1);
+    var bmp = android.graphics.Bitmap.createBitmap(img.getBitmap(), x, y, w, h), small = bmp;
+    if (sc != 1) small = android.graphics.Bitmap.createScaledBitmap(bmp, Math.round(w * sc), Math.round(h * sc), true);
+    try { return ocrBitmap(small, x, y, sc); }
+    finally { if (small !== bmp) small.recycle(); bmp.recycle(); }
+}
+// lần đọc đầu tiên của ML Kit rất chậm (nạp mô hình) -> chạy trước lúc chờ
+function warmOcr() {
+    try {
+        var b = android.graphics.Bitmap.createBitmap(200, 60, android.graphics.Bitmap.Config.ARGB_8888);
+        ocrBitmap(b, 0, 0, 1); b.recycle();
+    } catch (e) { log("warm OCR: " + e); }
 }
 // bỏ dấu tiếng Việt để so chữ cho chắc
 function plain(s) {
@@ -217,7 +228,7 @@ function tapXY(x, y) { if (!running) return false; return click(Math.round(x), M
 // ---------- danh sách sản phẩm ----------
 // Số thứ tự = ô số nhỏ ở góc trái trên ảnh sản phẩm
 function badges(img) {
-    var lines = ocrRegion(img, 0, H * 0.3, W * 0.3, H * 0.7), out = [];
+    var lines = ocrRegion(img, 0, H * 0.3, W * 0.3, H * 0.7, 1), out = [];  // giữ nguyên cỡ: số thứ tự nhỏ
     lines.forEach(function (ln) {
         var t = ln.t.replace(/\s/g, "");
         if (/^\d{1,3}$/.test(t) && ln.l < W * 0.15 && (ln.b - ln.top) < H * 0.04) out.push({ n: parseInt(t), top: ln.top });
@@ -389,7 +400,7 @@ function fling(up) {
 
 function checkout(cfg) {
     status("Đang chờ trang đặt hàng...");
-    var t = Date.now(), ready = false, buyTaps = 0, lastBuy = 0;
+    var t = Date.now(), ready = !!cfg.onCheckout, buyTaps = 0, lastBuy = 0, tm = [];
     while (running && Date.now() - t < 20000 && !ready) {
         if (a11y(textMatches(/^(Đặt hàng|Kích hoạt)$/)) || a11y(textStartsWith("Tổng ("))) { ready = true; break; }
         var bl0 = ocrRegion(shot(), 0, H * 0.82, W, H * 0.18);
@@ -408,51 +419,55 @@ function checkout(cfg) {
         sleep(40);
     }
     if (!ready) return "Không thấy trang đặt hàng sau 20 giây";
-    status("Trang đặt hàng (" + (Date.now() - t) + "ms) — tìm MoMo...");
+    tm.push("trang " + (Date.now() - t));
+    status("Trang đặt hàng — tìm MoMo...");
+    var t1 = Date.now();
 
-    // 1) chọn MoMo, không có thì COD
+    // 1) chọn MoMo, không có thì COD. Phần thanh toán nằm cuối trang -> vuốt xuống trước rồi mới đọc
     var payName = "", tries = 0;
-    while (running && !payName && tries < 6) {
+    var n0 = a11y(textContains("MoMo"));
+    if (n0) { tap(n0); payName = "MoMo"; }
+    while (running && !payName && tries < 5) {
         tries++;
-        var n = a11y(textContains("MoMo"));
-        if (n) { tap(n); payName = "MoMo"; break; }
-        var ln = ocrFind(/momo/, 0, H * 0.12, W * 0.75, H * 0.72);
+        fling(true); fling(true); sleep(300);
+        var ls = ocrRegion(shot(), 0, H * 0.15, W * 0.65, H * 0.7);
+        var ln = findLine(ls, /momo/);
         if (ln) { tapXY(W * 0.92, (ln.top + ln.b) / 2); payName = "MoMo"; break; }
-        if (tries >= 3) {
-            var c = a11y(textContains("Thanh toán khi giao"));
-            if (c) { tap(c); payName = "COD"; break; }
-            var cl = ocrFind(/thanh toan khi giao/, 0, H * 0.12, W * 0.75, H * 0.72);
+        if (tries >= 2) {
+            var cl = findLine(ls, /thanh toan khi giao/);
             if (cl) { tapXY(W * 0.92, (cl.top + cl.b) / 2); payName = "COD"; break; }
         }
-        fling(true); fling(true); sleep(450);
     }
     if (!payName) return "Không tìm thấy MoMo hay COD";
-    status("Đã bấm " + payName + " (" + (Date.now() - t) + "ms)");
+    tm.push(payName + " " + (Date.now() - t1));
+    status("Đã bấm " + payName);
 
     // 2) hộp thoại "Bạn sẽ mất ưu đãi" -> Thay đổi phương thức thanh toán
     var t2 = Date.now();
-    while (running && Date.now() - t2 < 2500) {
-        var d = a11y(textStartsWith("Thay đổi phương thức"));
-        if (d) { tap(d); break; }
-        var dl = ocrFind(/thay doi phuong thuc/, 0, H * 0.4, W, H * 0.45);
+    while (running && Date.now() - t2 < 2000) {
+        var img2 = shot();
+        var dl = findLine(ocrRegion(img2, W * 0.08, H * 0.45, W * 0.84, H * 0.4), /thay doi phuong thuc/);
         if (dl) { tapLine(dl); break; }
         // không có hộp thoại mà nút đã thành Đặt hàng -> khỏi chờ
-        if (a11y(text("Đặt hàng"))) break;
-        sleep(40);
+        var b2 = ocrRegion(img2, 0, H * 0.9, W, H * 0.08);
+        if (findLine(b2, /dat hang/) && !findLine(b2, /kich hoat/)) break;
+        sleep(30);
     }
+    tm.push("hộp thoại " + (Date.now() - t2));
 
     // 3) nút dưới cùng phải ghi "Đặt hàng"; tuyệt đối không bấm "Kích hoạt"
     var t3 = Date.now(), order = null, orderNode = null;
     while (running && Date.now() - t3 < 6000 && !order && !orderNode) {
         if (!a11y(text("Kích hoạt"))) orderNode = a11y(text("Đặt hàng"));
         if (!orderNode) {
-            var bl = ocrRegion(shot(), 0, H * 0.86, W, H * 0.14);
+            var bl = ocrRegion(shot(), 0, H * 0.9, W, H * 0.08);
             if (!findLine(bl, /kich hoat/)) order = findLine(bl, /dat hang/);
         }
         if (!order && !orderNode) sleep(60);
     }
     if (!order && !orderNode) return "Nút dưới cùng chưa thành 'Đặt hàng' (vẫn PayLater?) — dừng để an toàn";
-    if (cfg.dry) return "CHẠY THỬ OK: đã chọn " + payName + ", nút Đặt hàng sẵn sàng (không bấm) — " + (Date.now() - t) + "ms";
+    tm.push("tổng " + (Date.now() - t));
+    if (cfg.dry) return "CHẠY THỬ OK: " + payName + ", nút Đặt hàng sẵn sàng (không bấm). ms: " + tm.join(" | ");
 
     status("Bấm Đặt hàng!");
     if (orderNode) tap(orderNode); else tapXY(W / 2, (order.top + order.b) / 2);
@@ -520,12 +535,14 @@ function fastPay(cfg) {
     openFloat();
     status("Cho phép chụp màn hình (chọn TOÀN MÀN HÌNH)...");
     if (!ensureCapture()) return finish("Cần quyền chụp màn hình — đã dừng");
+    status("Đang khởi động bộ đọc chữ...");
+    warmOcr();
     var lim = cfg.price ? " (giá ≤ " + cfg.price.toLocaleString() + "đ)" : "";
     status("Sẵn sàng" + lim + " — bạn tự vào trang thanh toán");
     var result = null, last = "";
     while (running && !result) {
         if (!inTikTok()) { sleep(200); continue; }
-        var bl = ocrRegion(shot(), 0, H * 0.82, W, H * 0.18);
+        var bl = ocrRegion(shot(), 0, H * 0.84, W, H * 0.14);
         var onCheckout = findLine(bl, /kich hoat|dat hang/) && findLine(bl, /tong/);
         if (!onCheckout) {
             if (last != "wait") { status("Chờ trang thanh toán" + lim + "..."); last = "wait"; }
@@ -541,6 +558,7 @@ function fastPay(cfg) {
             }
             status("Giá " + p.toLocaleString() + "đ ≤ ngưỡng — đổi PTTT + đặt");
         }
+        cfg.onCheckout = true;
         result = checkout(cfg);
     }
     finish(result);
@@ -553,6 +571,7 @@ function hunt(cfg) {
     status("Cho phép chụp màn hình (chọn TOÀN MÀN HÌNH)...");
     if (!ensureCapture()) { status("Cần quyền chụp màn hình để đọc danh sách — đã dừng"); running = false; }
 
+    if (running) { status("Đang khởi động bộ đọc chữ..."); warmOcr(); }
     if (running) { status("Chuyển sang TikTok, mở danh sách sản phẩm..."); waitFor(inTikTok, 60000); }
 
     var row = null, last = "", t0 = Date.now(), n = 0, result = null, price = 0, miss = 0;
