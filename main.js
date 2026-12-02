@@ -1,7 +1,7 @@
 "ui";
 // Săn Deal — canh 1 sản phẩm trong danh sách live TikTok Shop, đủ điều kiện thì mua.
 // Chỉ thao tác giao diện như người bấm. Dừng khi đã sang app MoMo (người dùng tự xác nhận).
-var VERSION = "0.5.5";
+var VERSION = "0.5.6";
 var TIKTOK = ["com.ss.android.ugc.trill", "com.zhiliaoapp.musically"];
 var MOMO = "com.mservice.momotransfer";
 var DIR = context.getFilesDir().getAbsolutePath() + "/sandeal/diag/";
@@ -419,7 +419,7 @@ function checkout(cfg) {
         sleep(40);
     }
     if (!ready) return "Không thấy trang đặt hàng sau 20 giây";
-    tm.push("trang " + (Date.now() - t));
+    tm.push(cfg.tPrice !== undefined ? "đọc giá " + cfg.tPrice : "trang " + (Date.now() - t));
     status("Trang đặt hàng — tìm MoMo...");
     var t1 = Date.now();
 
@@ -443,20 +443,20 @@ function checkout(cfg) {
     status("Đã bấm " + payName);
 
     // 2) hộp thoại "Bạn sẽ mất ưu đãi" -> Thay đổi phương thức thanh toán
-    var t2 = Date.now();
+    var t2 = Date.now(), ready2 = null;
     while (running && Date.now() - t2 < 2000) {
         var img2 = shot();
         var dl = findLine(ocrRegion(img2, W * 0.08, H * 0.45, W * 0.84, H * 0.4), /thay doi phuong thuc/);
         if (dl) { tapLine(dl); break; }
         // không có hộp thoại mà nút đã thành Đặt hàng -> khỏi chờ
         var b2 = ocrRegion(img2, 0, H * 0.9, W, H * 0.08);
-        if (findLine(b2, /dat hang/) && !findLine(b2, /kich hoat/)) break;
+        if (!findLine(b2, /kich hoat/)) { var o2 = findLine(b2, /dat hang/); if (o2) { ready2 = o2; break; } }
         sleep(30);
     }
     tm.push("hộp thoại " + (Date.now() - t2));
 
     // 3) nút dưới cùng phải ghi "Đặt hàng"; tuyệt đối không bấm "Kích hoạt"
-    var t3 = Date.now(), order = null, orderNode = null;
+    var t3 = Date.now(), order = ready2, orderNode = null;   // bước 2 đã thấy "Đặt hàng" -> bấm luôn
     while (running && Date.now() - t3 < 6000 && !order && !orderNode) {
         if (!a11y(text("Kích hoạt"))) orderNode = a11y(text("Đặt hàng"));
         if (!orderNode) {
@@ -486,7 +486,7 @@ function openFloat() {
                 <text textColor="#ffcccc" textSize="11sp" text="hoặc bấm nút GIẢM ÂM LƯỢNG" w="220"/>
             </vertical>
         );
-        fw.setPosition(30, Math.round(H * 0.12));
+        fw.setPosition(30, Math.round(H * 0.035));   // sát trên cùng: không che giá / MoMo / nút Đặt hàng
         fw.btnStop.click(function () { emergencyStop(); });
     });
     sleep(300);
@@ -514,18 +514,31 @@ function finish(result) {
     ui.run(function () { if (fw) { fw.close(); fw = null; } });
 }
 
-// giá sản phẩm trên trang thanh toán = dòng giá ĐẦU TIÊN (trên cùng) cạnh ảnh sản phẩm.
-// Không lấy số nhỏ nhất: phí ship gạch (22.100đ), giảm giá (-46.400đ, OCR hay mất dấu "-")
-// nằm phía dưới và nhỏ hơn giá thật -> trước đây bị lấy nhầm nên giá cao vẫn đặt.
-function readCheckoutPrice() {
-    var best = null;
-    ocrRegion(shot(), W * 0.27, H * 0.16, W * 0.45, H * 0.3).forEach(function (ln) {
+// giá sản phẩm trên trang thanh toán = dòng CHỈ GỒM GIÁ (vd "90.000đ") trên cùng, cột giữa (phải ảnh SP, trái ô số lượng).
+// Không lấy số nhỏ nhất: phí ship gạch (22.100đ), giảm giá (-46.400đ) nằm dưới và nhỏ hơn giá thật.
+// Vùng đọc cao tới 0.75H vì địa chỉ dài / băng "Mua 2 được giảm..." đẩy dòng giá xuống (vd 0.47H).
+var _lastPriceLines = [];
+function readCheckoutPrice(img) {
+    var best = null, ls = ocrRegion(img || shot(), W * 0.26, H * 0.14, W * 0.42, H * 0.61);
+    _lastPriceLines = ls;
+    ls.forEach(function (ln) {
+        if (ln.l > W * 0.55) return;                       // bên phải là giá VIP / phí ship
         var t = plain(ln.t);
-        if (/%|giam|tiet kiem|thang|-|\+84|\*|viet nam|mien phi|ship/.test(t)) return;
-        var p = parsePriceText(ln.t);
+        if (/%|giam|tiet kiem|thang|\+84|\*|viet nam|mien phi|ship|vip|x\d/.test(t)) return;
+        var s = String(ln.t).replace(/\s/g, "").replace(/(\d)[Oo]/g, "$10").replace(/[Oo](\d)/g, "0$1")
+            .replace(/(\d)[lI|]/g, "$11").replace(/[lI|](\d)/g, "1$1");
+        if (!/^\d{1,3}([.,]\d{3})+/.test(s)) return;       // dòng phải BẮT ĐẦU bằng số tiền (loại "-46.400", "498a ...")
+        var p = parsePriceText(s);
         if (p >= 1000 && (!best || ln.top < best.top)) best = { p: p, top: ln.top };
     });
     return best ? best.p : 0;
+}
+
+// nút dưới cùng (Kích hoạt / Đặt hàng) màu đỏ: kiểm pixel trước (≈1ms), có đỏ mới OCR -> vòng chờ rất nhẹ
+function bottomRed(img) {
+    var x = Math.round(W * 0.5), n = 0;
+    for (var y = Math.round(H * 0.88); y < H * 0.99; y += 8) if (isRedPx(images.pixel(img, x, y))) n++;
+    return n >= 3;
 }
 
 // Chế độ nhanh: KHÔNG đụng danh sách / bảng chọn sản phẩm.
@@ -539,26 +552,38 @@ function fastPay(cfg) {
     warmOcr();
     var lim = cfg.price ? " (giá ≤ " + cfg.price.toLocaleString() + "đ)" : "";
     status("Sẵn sàng" + lim + " — bạn tự vào trang thanh toán");
-    var result = null, last = "";
+    var result = null, last = "", np = 0;
     while (running && !result) {
-        if (!inTikTok()) { sleep(200); continue; }
-        var bl = ocrRegion(shot(), 0, H * 0.84, W, H * 0.14);
+        if (!inTikTok()) { sleep(150); continue; }
+        var img = shot();
+        if (!bottomRed(img)) {
+            if (last != "wait") { status("Chờ trang thanh toán" + lim + "..."); last = "wait"; }
+            sleep(15); continue;
+        }
+        var bl = ocrRegion(img, 0, H * 0.84, W, H * 0.14);
         var onCheckout = findLine(bl, /kich hoat|dat hang/) && findLine(bl, /tong/);
         if (!onCheckout) {
             if (last != "wait") { status("Chờ trang thanh toán" + lim + "..."); last = "wait"; }
-            sleep(20); continue;
+            sleep(15); continue;
         }
+        var tp = Date.now();
         if (cfg.price) {
-            var p = readCheckoutPrice();
-            if (!p) { if (last != "np") { status("Trang thanh toán: chưa đọc được giá — chờ"); last = "np"; } sleep(150); continue; }
+            var p = readCheckoutPrice(img);   // cùng ảnh, khỏi chụp lại
+            if (!p) {
+                // báo chữ đọc được để biết vì sao trượt
+                var seen = _lastPriceLines.slice(0, 6).map(function (l) { return l.t; }).join(" / ");
+                if (++np % 10 == 1) status("Chưa đọc được giá — chờ. Thấy: " + seen);
+                last = "np"; sleep(60); continue;
+            }
             if (p > cfg.price) {
                 var m = "Giá " + p.toLocaleString() + "đ > " + cfg.price.toLocaleString() + "đ — KHÔNG làm gì, chờ";
                 if (last != m) { status(m); last = m; }
-                sleep(200); continue;
+                sleep(150); continue;
             }
             status("Giá " + p.toLocaleString() + "đ ≤ ngưỡng — đổi PTTT + đặt");
         }
         cfg.onCheckout = true;
+        cfg.tPrice = Date.now() - tp;
         result = checkout(cfg);
     }
     finish(result);
