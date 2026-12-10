@@ -1,7 +1,7 @@
 "ui";
 // Săn Deal — canh 1 sản phẩm trong danh sách live TikTok Shop, đủ điều kiện thì mua.
 // Chỉ thao tác giao diện như người bấm. Dừng khi đã sang app MoMo (người dùng tự xác nhận).
-var VERSION = "0.6.0";
+var VERSION = "0.6.1";
 var TIKTOK = ["com.ss.android.ugc.trill", "com.zhiliaoapp.musically"];
 var MOMO = "com.mservice.momotransfer";
 var DIR = context.getFilesDir().getAbsolutePath() + "/sandeal/diag/";
@@ -462,8 +462,8 @@ function waitOrderBtn(ms) {
             if (dl) { if (Date.now() - lastDlg > 500) { tapLine(dl); lastDlg = Date.now(); } continue; }
             if (dim && Date.now() - t < 1500) continue;   // hộp thoại đang hiện dần -> chưa nhận nút dưới
         }
-        var b = ocrRegion(img, 0, H * 0.9, W, H * 0.08);
-        if (!findLine(b, /kich hoat/)) { var o = findLine(b, /dat hang/); if (o) return o; }
+        var b = ocrRegion(img, 0, H * 0.84, W, H * 0.14);   // cả dòng "Tổng" để so giá luôn
+        if (!findLine(b, /kich hoat/)) { var o = findLine(b, /dat hang/); if (o) { o.tot = totalFromLines(b); return o; } }
     }
     return null;
 }
@@ -530,49 +530,49 @@ function finish(result) {
     ui.run(function () { if (fw) { fw.close(); fw = null; } });
 }
 
-// giá sản phẩm trên trang thanh toán = dòng CHỈ GỒM GIÁ (vd "90.000đ") trên cùng, cột giữa (phải ảnh SP, trái ô số lượng).
-// Không lấy số nhỏ nhất: phí ship gạch (22.100đ), giảm giá (-46.400đ) nằm dưới và nhỏ hơn giá thật.
-// Vùng đọc cao tới 0.75H vì địa chỉ dài / băng "Mua 2 được giảm..." đẩy dòng giá xuống (vd 0.47H).
-var _lastPriceLines = [];
-function priceCrop(img) { return cropBmp(img, W * 0.26, H * 0.14, W * 0.42, H * 0.61); }
-function priceFromLines(ls) {
+// Giá để so ngưỡng = "Tổng (1 mặt hàng)" ở góc phải dưới (luôn hiện, khỏi kéo lên).
+// Phải đọc SAU khi đã đổi sang MoMo/COD: lúc còn PayLater ("Kích hoạt") tổng có thể thấp giả (voucher PayLater).
+function totalFromLines(bl) {
     var best = null;
-    _lastPriceLines = ls;
-    ls.forEach(function (ln) {
-        if (ln.l > W * 0.55) return;                       // bên phải là giá VIP / phí ship
+    bl.forEach(function (ln) {
         var t = plain(ln.t);
-        if (/%|giam|tiet kiem|thang|\+84|\*|viet nam|mien phi|ship|vip|x\d/.test(t)) return;
-        var s = String(ln.t).replace(/\s/g, "").replace(/(\d)[Oo]/g, "$10").replace(/[Oo](\d)/g, "0$1")
+        if (/%|tiet kiem|voucher|het han|dat hang|kich hoat|freeship/.test(t)) return;
+        var s = String(ln.t), i = s.lastIndexOf(")");
+        if (i >= 0) s = s.slice(i + 1);                    // "Tổng (1 mặt hàng) 199.230đ" -> phần sau ")"
+        else if (ln.l < W * 0.45) return;                 // số tổng nằm bên phải
+        s = s.replace(/\s/g, "").replace(/(\d)[Oo]/g, "$10").replace(/[Oo](\d)/g, "0$1")
             .replace(/(\d)[lI|]/g, "$11").replace(/[lI|](\d)/g, "1$1");
-        if (!/^\d{1,3}([.,]\d{3})+/.test(s)) return;        // dòng phải BẮT ĐẦU bằng số tiền
-        var p = parsePriceText(s);
+        var m = s.match(/\d{1,3}(?:[.,]\d{3})+/);
+        if (!m) return;
+        var p = parseInt(m[0].replace(/\D/g, ""));
         if (p >= 1000 && (!best || ln.top < best.top)) best = { p: p, top: ln.top };
     });
     return best ? best.p : 0;
 }
-function readCheckoutPrice(img) { var c = priceCrop(img); return c ? priceFromLines(ocrCrop(c)) : 0; }
 
-// giá chưa đạt / chưa đọc được: kéo lên đầu trang và đọc lại LIÊN TỤC tới khi ≤ ngưỡng (PTTT đã đổi sẵn)
-// hoặc bạn rời trang thanh toán (trả 0)
-function priceLoop(cfg) {
-    fling(false); fling(false); sleep(150);
+// Đọc lại Tổng ngay ở đáy màn hình tới khi 2 lần đọc liền nhau trùng nhau và ≤ ngưỡng (tránh đọc lúc số đang đổi).
+// Giá cao hơn -> KHÔNG đặt, cứ theo dõi tiếp; rời trang -> trả null.
+function priceLoop(cfg, prev) {
     var last = "", gone = 0;
     while (running) {
-        if (!inTikTok()) return 0;
+        if (!inTikTok()) return null;
         var img = shot();
-        if (!isCheckout(img)) { if (++gone >= 2) return 0; continue; }
+        var bl = bottomRed(img) ? ocrRegion(img, 0, H * 0.84, W, H * 0.14) : [];
+        if (!(findLine(bl, /kich hoat|dat hang/) && findLine(bl, /tong/))) { if (++gone >= 2) return null; continue; }
         gone = 0;
-        var p = readCheckoutPrice(img);
-        if (p > 0 && p <= cfg.price) return p;
-        var m = p ? "Giá " + p.toLocaleString() + "đ > " + cfg.price.toLocaleString() + "đ — KHÔNG đặt, đang theo dõi giá"
-                  : "Chưa đọc được giá — đọc lại. Thấy: " + _lastPriceLines.slice(0, 6).map(function (l) { return l.t; }).join(" / ");
-        if (m != last) { status(m + "\n(thoát trang để bỏ)"); last = m; }
+        var p = totalFromLines(bl), o = findLine(bl, /kich hoat/) ? null : findLine(bl, /dat hang/);
+        if (o && p > 0 && p <= cfg.price && p == prev) return { o: o, p: p };
+        prev = p;
+        var m = !o ? "Nút chưa thành 'Đặt hàng' — chờ" :
+                !p ? "Chưa đọc được Tổng — đọc lại. Thấy: " + bl.map(function (l) { return l.t; }).join(" / ") :
+                p > cfg.price ? "Tổng " + p.toLocaleString() + "đ > " + cfg.price.toLocaleString() + "đ — KHÔNG đặt, đang theo dõi giá" : "";
+        if (m && m != last) { status(m + "\n(thoát trang để bỏ)"); last = m; }
     }
-    return 0;
+    return null;
 }
 
 // Chế độ nhanh: KHÔNG đụng danh sách / bảng chọn sản phẩm.
-// Vào trang thanh toán là đổi MoMo/COD NGAY (giá đọc song song ở luồng phụ), xong mới xét giá rồi bấm Đặt hàng.
+// Vào trang thanh toán là đổi MoMo/COD NGAY, rồi so "Tổng" (góc phải dưới) với ngưỡng và bấm Đặt hàng.
 // Không tự tắt: lỗi hoặc xong 1 lần -> thoát trang, vào lại là chạy tiếp. Dừng hẳn = nút DỪNG / giảm âm lượng.
 function fastPay(cfg) {
     running = true;
@@ -581,7 +581,7 @@ function fastPay(cfg) {
     if (!ensureCapture()) return finish("Cần quyền chụp màn hình — đã dừng");
     status("Đang khởi động bộ đọc chữ...");
     warmOcr();
-    var lim = cfg.price ? " (giá ≤ " + cfg.price.toLocaleString() + "đ)" : "";
+    var lim = cfg.price ? " (tổng ≤ " + cfg.price.toLocaleString() + "đ)" : "";
     var last = "";
     while (running) {
         try {
@@ -592,15 +592,7 @@ function fastPay(cfg) {
                 sleep(10); continue;
             }
             last = "";
-            var t0 = Date.now(), tm = [], pr = { p: -1 }, th = null;
-            if (cfg.price) {
-                // cắt ảnh ngay (ảnh chụp sẽ bị thay ở lần chụp sau), đọc giá ở luồng phụ
-                th = (function (crop, box) {
-                    return threads.start(function () {
-                        try { box.p = crop ? priceFromLines(ocrCrop(crop)) : 0; } catch (e) { box.p = 0; log("giá: " + e); }
-                    });
-                })(priceCrop(img), pr);
-            }
+            var t0 = Date.now(), tm = [];
             status("Trang thanh toán — đổi PTTT...");
             var pay = choosePay();
             if (!pay) { idle("Không tìm thấy MoMo hay COD — không đặt"); continue; }
@@ -610,18 +602,12 @@ function fastPay(cfg) {
             tm.push("nút Đặt hàng " + (Date.now() - t1));
             if (!o) { idle("Nút dưới cùng chưa thành 'Đặt hàng' — không đặt"); continue; }
             if (cfg.price) {
-                if (th) th.join(3000);
-                var p = pr.p;
-                if (!(p > 0 && p <= cfg.price)) {
-                    if (p > 0) status("Giá " + p.toLocaleString() + "đ > ngưỡng — KHÔNG đặt, đang theo dõi giá");
-                    p = priceLoop(cfg);
-                    if (!p) continue;                        // đã rời trang / dừng
-                    o = waitOrderBtn(3000);
-                    if (!o) { idle("Nút chưa thành 'Đặt hàng' — không đặt"); continue; }
-                }
-                tm.push("giá " + p.toLocaleString());
+                var t2 = Date.now(), r = priceLoop(cfg, o.tot);
+                if (!r) continue;                            // đã rời trang / dừng
+                o = r.o;
+                tm.push("tổng " + r.p.toLocaleString() + "đ " + (Date.now() - t2));
             }
-            tm.push("tổng " + (Date.now() - t0));
+            tm.push("hết " + (Date.now() - t0));
             if (cfg.dry) { idle("CHẠY THỬ OK: " + pay + ", nút Đặt hàng sẵn sàng (không bấm). ms: " + tm.join(" | ")); continue; }
             idle(placeOrder(o, pay) + " | " + tm.join(" | "));
         } catch (e) {
