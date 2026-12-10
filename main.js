@@ -1,7 +1,7 @@
 "ui";
 // Săn Deal — canh 1 sản phẩm trong danh sách live TikTok Shop, đủ điều kiện thì mua.
 // Chỉ thao tác giao diện như người bấm. Dừng khi đã sang app MoMo (người dùng tự xác nhận).
-var VERSION = "0.6.1";
+var VERSION = "0.6.2";
 var TIKTOK = ["com.ss.android.ugc.trill", "com.zhiliaoapp.musically"];
 var MOMO = "com.mservice.momotransfer";
 var DIR = context.getFilesDir().getAbsolutePath() + "/sandeal/diag/";
@@ -442,25 +442,44 @@ function choosePay() {
         fling(true); fling(true); sleep(180);
         var ls = ocrRegion(shot(), 0, H * 0.15, W * 0.65, H * 0.7);
         var ln = findLine(ls, /momo/);
-        if (ln) { tapXY(W * 0.92, (ln.top + ln.b) / 2); return "MoMo"; }
+        if (ln) { var y = (ln.top + ln.b) / 2; tapXY(W * 0.92, y); return { name: "MoMo", y: y }; }
         if (tries >= 2) {
             var cl = findLine(ls, /thanh toan khi giao/);
-            if (cl) { tapXY(W * 0.92, (cl.top + cl.b) / 2); return "COD"; }
+            if (cl) { var y2 = (cl.top + cl.b) / 2; tapXY(W * 0.92, y2); return { name: "COD", y: y2 }; }
         }
     }
     return null;
 }
+// ô tròn chọn PTTT đã tô đỏ = đã chọn xong
+function radioOn(img, y) {
+    var n = 0;
+    for (var yy = Math.round(y - 28); yy <= y + 28; yy += 6)
+        for (var x = Math.round(W * 0.86); x < W * 0.985; x += 5)
+            if (yy > 0 && yy < H && isRedPx(images.pixel(img, x, yy))) n++;
+    return n >= 4;
+}
 
-// 2) xử lý hộp thoại "Bạn sẽ mất ưu đãi" (bấm Thay đổi phương thức thanh toán) và chờ nút thành "Đặt hàng".
-// Tuyệt đối không nhận "Kích hoạt". Vòng chạy liên tục, không nghỉ.
-function waitOrderBtn(ms) {
-    var t = Date.now(), k = 0, lastDlg = 0;
+// 2) ĐỔI PTTT CHO XONG rồi mới nhận nút "Đặt hàng":
+//    - hộp thoại "Bạn sẽ mất ưu đãi" -> bấm "Thay đổi phương thức thanh toán"
+//    - ô tròn MoMo/COD phải tô đỏ (chưa đỏ thì bấm lại, tối đa 3 lần)
+//    - nút dưới cùng phải là "Đặt hàng" (tuyệt đối không nhận "Kích hoạt")
+//    Vòng chạy liên tục, không nghỉ.
+function waitOrderBtn(ms, sel) {
+    var t = Date.now(), k = 0, lastDlg = 0, ok = !sel, taps = 1, tTap = Date.now();
     while (running && Date.now() - t < ms) {
         var img = shot(), dim = dimmed(img);
         if (dim || k++ % 4 == 3) {
             var dl = findLine(ocrRegion(img, W * 0.08, H * 0.4, W * 0.84, H * 0.45), /thay doi phuong thuc/);
-            if (dl) { if (Date.now() - lastDlg > 500) { tapLine(dl); lastDlg = Date.now(); } continue; }
-            if (dim && Date.now() - t < 1500) continue;   // hộp thoại đang hiện dần -> chưa nhận nút dưới
+            if (dl) { if (Date.now() - lastDlg > 500) { tapLine(dl); lastDlg = Date.now(); tTap = Date.now(); } continue; }
+            if (dim && Date.now() - t < 1500) continue;   // hộp thoại đang hiện dần -> chưa làm gì
+        }
+        if (!ok) {
+            if (radioOn(img, sel.y)) ok = true;
+            else if (Date.now() - tTap > 900) {
+                if (taps < 3 && !dim) { tapXY(W * 0.92, sel.y); taps++; tTap = Date.now(); continue; }
+                if (taps >= 3) { ok = true; sel.unsure = true; }   // không thấy ô đỏ (màu khác?) -> dựa vào nút Đặt hàng
+            }
+            if (!ok) continue;
         }
         var b = ocrRegion(img, 0, H * 0.84, W, H * 0.14);   // cả dòng "Tổng" để so giá luôn
         if (!findLine(b, /kich hoat/)) { var o = findLine(b, /dat hang/); if (o) { o.tot = totalFromLines(b); return o; } }
@@ -594,11 +613,13 @@ function fastPay(cfg) {
             last = "";
             var t0 = Date.now(), tm = [];
             status("Trang thanh toán — đổi PTTT...");
-            var pay = choosePay();
-            if (!pay) { idle("Không tìm thấy MoMo hay COD — không đặt"); continue; }
-            tm.push(pay + " " + (Date.now() - t0));
+            var sel = choosePay();
+            if (!sel) { idle("Không tìm thấy MoMo hay COD — không đặt"); continue; }
+            var pay = sel.name;
             var t1 = Date.now();
-            var o = waitOrderBtn(6000);
+            var o = waitOrderBtn(6000, sel);
+            if (sel.unsure) pay += "(?)";
+            tm.push("bấm " + pay + " " + (t1 - t0));
             tm.push("nút Đặt hàng " + (Date.now() - t1));
             if (!o) { idle("Nút dưới cùng chưa thành 'Đặt hàng' — không đặt"); continue; }
             if (cfg.price) {
@@ -609,7 +630,7 @@ function fastPay(cfg) {
             }
             tm.push("hết " + (Date.now() - t0));
             if (cfg.dry) { idle("CHẠY THỬ OK: " + pay + ", nút Đặt hàng sẵn sàng (không bấm). ms: " + tm.join(" | ")); continue; }
-            idle(placeOrder(o, pay) + " | " + tm.join(" | "));
+            idle(placeOrder(o, sel.name) + " | " + tm.join(" | "));
         } catch (e) {
             if (!running) break;
             status("Lỗi: " + e + " — vẫn chạy tiếp"); log(e); sleep(500);
@@ -661,10 +682,11 @@ function hunt(cfg) {
             row = null;
             if (!waitCheckoutPage()) { status("Chưa vào được trang thanh toán — canh tiếp"); continue; }
             var tm = ["trang " + (Date.now() - tb)];
-            var t1 = Date.now(), pay = choosePay();
-            if (!pay) { idle("Không tìm thấy MoMo hay COD — không đặt, canh tiếp"); continue; }
+            var t1 = Date.now(), sel = choosePay();
+            if (!sel) { idle("Không tìm thấy MoMo hay COD — không đặt, canh tiếp"); continue; }
+            var pay = sel.name;
             tm.push(pay + " " + (Date.now() - t1));
-            var o = waitOrderBtn(6000);
+            var o = waitOrderBtn(6000, sel);
             if (!o) { idle("Nút chưa thành 'Đặt hàng' — không đặt, canh tiếp"); continue; }
             tm.push("tổng " + (Date.now() - tb));
             if (cfg.dry) { result = "CHẠY THỬ OK: " + pay + ", nút Đặt hàng sẵn sàng (không bấm). ms: " + tm.join(" | "); break; }
