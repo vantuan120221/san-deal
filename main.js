@@ -1,7 +1,7 @@
 "ui";
 // Săn Deal — canh 1 sản phẩm trong danh sách live TikTok Shop, đủ điều kiện thì mua.
 // Chỉ thao tác giao diện như người bấm. Dừng khi đã sang app MoMo (người dùng tự xác nhận).
-var VERSION = "0.6.2";
+var VERSION = "0.6.3";
 var TIKTOK = ["com.ss.android.ugc.trill", "com.zhiliaoapp.musically"];
 var MOMO = "com.mservice.momotransfer";
 var DIR = context.getFilesDir().getAbsolutePath() + "/sandeal/diag/";
@@ -393,8 +393,10 @@ function ocrFind(re, x, y, w, h) { return findLine(ocrRegion(shot(), x, y, w, h)
 function tapLine(ln) { tapXY((ln.l + ln.r) / 2, (ln.top + ln.b) / 2); }
 function fling(up) {
     // vuốt nhanh để trang trôi xuống cuối (phần thanh toán nằm cuối trang) / lên đầu (phần giá)
-    if (up) swipe(W * 0.5, H * 0.8, W * 0.5, H * 0.2, 100);
-    else swipe(W * 0.5, H * 0.3, W * 0.5, H * 0.85, 100);
+    // bắt đầu vuốt ở 0.62H: thanh dưới cùng (Tổng + nút, có khi thêm băng "Nhận ...đ thưởng") cao tới ~0.79H
+    // và KHÔNG cuộn được -> trước vuốt từ 0.8H rơi trúng thanh đó nên trang đứng yên. Cột 0.8W: tránh nút nổi.
+    if (up) swipe(W * 0.8, H * 0.62, W * 0.8, H * 0.12, 130);
+    else swipe(W * 0.8, H * 0.3, W * 0.8, H * 0.75, 130);
 }
 
 // nút dưới cùng (Kích hoạt / Đặt hàng) màu đỏ: kiểm pixel trước (≈1ms), có đỏ mới OCR -> vòng chờ rất nhẹ
