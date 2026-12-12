@@ -1,7 +1,7 @@
 "ui";
 // Săn Deal — canh 1 sản phẩm trong danh sách live TikTok Shop, đủ điều kiện thì mua.
 // Chỉ thao tác giao diện như người bấm. Dừng khi đã sang app MoMo (người dùng tự xác nhận).
-var VERSION = "0.7.0";
+var VERSION = "0.7.1";
 var TIKTOK = ["com.ss.android.ugc.trill", "com.zhiliaoapp.musically"];
 var MOMO = "com.mservice.momotransfer";
 var DIR = context.getFilesDir().getAbsolutePath() + "/sandeal/diag/";
@@ -77,6 +77,7 @@ function getMode() {
 
 // Chế độ nhanh: bạn tự vào trang thanh toán; app chỉ đổi MoMo/COD + Đặt hàng khi giá ≤ giá tối đa.
 ui.fast.click(function () {
+    if (running) { toast("Đang chạy — bấm DỪNG trước khi chạy chế độ khác"); return; }
     if (!auto.service) { app.startActivity({ action: "android.settings.ACCESSIBILITY_SETTINGS" }); return; }
     if (!floaty.checkPermission()) { floaty.requestPermission(); return; }
     var cfg = {
@@ -91,6 +92,7 @@ ui.fast.click(function () {
 });
 
 ui.cmt.click(function () {
+    if (running) { toast("Đang chạy — bấm DỪNG trước khi chạy chế độ khác"); return; }
     if (!auto.service) { app.startActivity({ action: "android.settings.ACCESSIBILITY_SETTINGS" }); return; }
     if (!floaty.checkPermission()) { floaty.requestPermission(); return; }
     var msgs = String(ui.cmts.getText()).split(/\n/).map(function (x) { return x.trim(); }).filter(function (x) { return x; });
@@ -105,6 +107,7 @@ ui.cmt.click(function () {
 });
 
 ui.start.click(function () {
+    if (running) { toast("Đang chạy — bấm DỪNG trước khi chạy chế độ khác"); return; }
     if (!auto.service) { app.startActivity({ action: "android.settings.ACCESSIBILITY_SETTINGS" }); return; }
     if (!floaty.checkPermission()) { floaty.requestPermission(); return; }
     var cfg = {
@@ -160,9 +163,14 @@ ui.diag.click(function () {
 // ---------- tiện ích ----------
 var running = false, fw = null;
 
+var _stT = 0;
 function status(s) {
+    var t = Date.now();
+    if (t - _stT < 250 && /ms\/vòng/.test(s)) return;   // dòng trạng thái lúc canh đổi liên tục -> tối đa 4 lần/giây
+    _stT = t;
     log(s);
-    if (fw) ui.run(function () { fw.ftxt.setText(s); });
+    var w = fw;
+    if (w) ui.run(function () { try { w.ftxt.setText(s); } catch (e) {} });
 }
 function clean(s) { return s ? String(s).replace(/[\r\n\t]+/g, " ") : ""; }
 function waitFor(fn, ms) {
@@ -578,8 +586,10 @@ function finish(result) {
     status(result);
     device.vibrate(result.indexOf("MOMO") >= 0 || result.indexOf("OK") >= 0 ? 1500 : 400);
     running = false;
-    sleep(8000);
-    ui.run(function () { if (fw) { fw.close(); fw = null; } });
+    var mine = fw;
+    sleep(4000);
+    // chỉ đóng nút nổi của lần chạy NÀY (trước đây lỡ bấm chạy lại trong 8s thì đóng mất nút nổi lần mới)
+    ui.run(function () { if (mine) { try { mine.close(); } catch (e) {} if (fw === mine) fw = null; } });
 }
 
 // Giá để so ngưỡng = "Tổng (1 mặt hàng)" ở góc phải dưới (luôn hiện, khỏi kéo lên).
@@ -724,7 +734,13 @@ function hunt(cfg) {
             tm.push(pay + " " + (Date.now() - t1));
             var o = waitOrderBtn(6000, sel);
             if (!o) { idle("Nút chưa thành 'Đặt hàng' — không đặt, canh tiếp"); continue; }
-            tm.push("tổng " + (Date.now() - tb));
+            // canh theo GIÁ: ở trang thanh toán cũng phải Tổng ≤ ngưỡng mới đặt
+            if (cfg.price && (cfg.mode == "m_price" || cfg.mode == "m_both")) {
+                var r = priceLoop(cfg, o.tot);
+                if (!r) { status("Đã rời trang thanh toán — canh tiếp"); continue; }
+                o = r.o; tm.push("tổng " + r.p.toLocaleString() + "đ");
+            }
+            tm.push("hết " + (Date.now() - tb));
             if (cfg.dry) { result = "CHẠY THỬ OK: " + pay + ", nút Đặt hàng sẵn sàng (không bấm). ms: " + tm.join(" | "); break; }
             result = placeOrder(o, pay) + " | " + tm.join(" | ");
             break;
