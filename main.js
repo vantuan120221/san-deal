@@ -1,7 +1,7 @@
 "ui";
 // Săn Deal — canh 1 sản phẩm trong danh sách live TikTok Shop, đủ điều kiện thì mua.
 // Chỉ thao tác giao diện như người bấm. Dừng khi đã sang app MoMo (người dùng tự xác nhận).
-var VERSION = "0.6.3";
+var VERSION = "0.7.0";
 var TIKTOK = ["com.ss.android.ugc.trill", "com.zhiliaoapp.musically"];
 var MOMO = "com.mservice.momotransfer";
 var DIR = context.getFilesDir().getAbsolutePath() + "/sandeal/diag/";
@@ -37,6 +37,11 @@ ui.layout(
             <checkbox id="dry" text="CHẠY THỬ: làm hết nhưng KHÔNG bấm Đặt hàng"/>
             <button id="start" text="BẮT ĐẦU CANH" marginTop="12"/>
             <button id="fast" text="⚡ CHỈ THANH TOÁN NHANH (tôi tự vào trang thanh toán)"/>
+            <text text="Tự bình luận trong live (mỗi dòng 1 câu, gửi xoay vòng)" marginTop="16" textStyle="bold"/>
+            <input id="cmts" hint="vd: Chốt đơn ↵ Shop ơi lên deal đi ↵ Còn hàng không shop" lines="3"/>
+            <text text="Mỗi bao nhiêu giây gửi 1 lần (tối thiểu 0.5)"/>
+            <input id="every" inputType="numberDecimal" hint="1"/>
+            <button id="cmt" text="💬 TỰ BÌNH LUẬN (mở live rồi bấm)"/>
             <button id="diag" text="Chẩn đoán màn hình (gửi qua Telegram cho Claude)"/>
             <text id="perm" textSize="13sp" textColor="#cc0000" marginTop="8"/>
             <text textSize="12sp" textColor="#888888" marginTop="12"
@@ -51,6 +56,8 @@ ui.idx.setText(store.get("idx", ""));
 ui.price.setText(store.get("price", ""));
 ui[store.get("mode", "m_any")].checked = true;
 ui.dry.checked = store.get("dry", true);
+ui.cmts.setText(store.get("cmts", ""));
+ui.every.setText(store.get("every", "1"));
 
 function checkPerm() {
     var msg = [];
@@ -79,6 +86,20 @@ ui.fast.click(function () {
     store.put("price", cfg.price ? String(cfg.price) : ""); store.put("dry", cfg.dry);
     threads.start(function () {
         try { fastPay(cfg); }
+        catch (e) { status("LỖI: " + e); toast("LỖI: " + e); running = false; }
+    });
+});
+
+ui.cmt.click(function () {
+    if (!auto.service) { app.startActivity({ action: "android.settings.ACCESSIBILITY_SETTINGS" }); return; }
+    if (!floaty.checkPermission()) { floaty.requestPermission(); return; }
+    var msgs = String(ui.cmts.getText()).split(/\n/).map(function (x) { return x.trim(); }).filter(function (x) { return x; });
+    if (!msgs.length) { toast("Nhập ít nhất 1 câu bình luận"); return; }
+    var every = parseFloat(String(ui.every.getText()).replace(",", ".")) || 1;
+    if (every < 0.5) every = 0.5;
+    store.put("cmts", msgs.join("\n")); store.put("every", String(every));
+    threads.start(function () {
+        try { commentLoop({ msgs: msgs, every: Math.round(every * 1000) }); }
         catch (e) { status("LỖI: " + e); toast("LỖI: " + e); running = false; }
     });
 });
@@ -157,7 +178,15 @@ function tap(n) {
     var b = n.bounds();
     return click(b.centerX(), b.centerY());
 }
-function inTikTok() { return TIKTOK.indexOf(String(currentPackage())) >= 0; }
+// currentPackage() = app của sự kiện Trợ năng MỚI NHẤT. Nút nổi của chính Săn Deal (đổi chữ liên tục),
+// thanh hệ thống, bàn phím cũng phát sự kiện -> trước bị tưởng "ngoài TikTok". Bỏ qua các gói đó.
+var _fgPkg = "", SELF = String(context.getPackageName());
+function fgPkg() {
+    var p = String(currentPackage() || "");
+    if (p && p != SELF && p != "null" && !/systemui|inputmethod|honeyboard|keyboard|gboard|launcher.*overlay/i.test(p)) _fgPkg = p;
+    return _fgPkg;
+}
+function inTikTok() { return TIKTOK.indexOf(fgPkg()) >= 0; }
 
 // ---------- chụp màn hình + đọc chữ trên ảnh (ML Kit OCR) ----------
 // TikTok không cho Trợ năng đọc danh sách sản phẩm, nên đọc bằng ảnh chụp màn hình.
@@ -300,6 +329,7 @@ function listOpen() {
               a11y(descContains("bottom sheet")));
 }
 
+var _lastVis = [];
 function scrollTo(idx) {
     var lastDir = 0, flips = 0;
     for (var k = 0; k < 40 && running; k++) {
@@ -318,6 +348,7 @@ function scrollTo(idx) {
             continue;
         }
         var vis = r.visible || [];
+        _lastVis = vis;
         if (!vis.length) return null;   // không thấy ô số nào -> chưa phải danh sách, không cuộn bừa
         var down = !(vis.length && Math.min.apply(null, vis) > idx);
         var gap = vis.length ? (down ? idx - Math.max.apply(null, vis) : Math.min.apply(null, vis) - idx) : 99;
@@ -663,7 +694,10 @@ function hunt(cfg) {
             status("Đang tìm #" + cfg.idx + "...");
             row = scrollTo(cfg.idx);
             if (row) log("tìm #" + cfg.idx + " mất " + (Date.now() - ts) + "ms");
-            if (!row) { status("Chưa thấy #" + cfg.idx + " — kiểm tra đang ở danh sách sản phẩm"); sleep(500); continue; }
+            if (!row) {
+                status("Chưa thấy #" + cfg.idx + (_lastVis.length ? " — đang thấy số: " + _lastVis.join(",") : " — không đọc được ô số nào, mở đúng DANH SÁCH SẢN PHẨM"));
+                _lastVis = []; sleep(300); continue;
+            }
             if (cfg.mode != "m_btn") price = readPrice(shot(), row);
         }
         var tl = Date.now();
@@ -704,6 +738,79 @@ function hunt(cfg) {
         sleep(POLL_MS);
     }
     finish(result);
+}
+
+// ---------- tự bình luận trong live ----------
+// Ô nhập (EditText) chỉ hiện sau khi bấm vào "Thêm bình luận..." ở góc trái dưới của live.
+var IME_ENTER = 16908372;   // android.R.id.accessibilityActionImeEnter (Android 11+)
+function commentBox() { return a11y(className("android.widget.EditText")); }
+function openCommentBox() {
+    var n = a11y(textMatches(/.*([Bb]ình luận|[Cc]omment|[Nn]ói gì đó|[Ss]ay something).*/)) ||
+            a11y(descMatches(/.*([Bb]ình luận|[Cc]omment|[Nn]ói gì đó|[Ss]ay something).*/));
+    // chỉ nhận ô ở sát đáy (~0.93H) — tránh bấm nhầm dòng chat có chữ "bình luận"
+    if (n) { var b = n.bounds(); if (b.centerY() > H * 0.86) { tap(n); return true; } }
+    // không đọc được bằng Trợ năng -> đọc chữ góc trái dưới
+    if (!ensureCapture()) return false;
+    var ln = findLine(ocrRegion(shot(), 0, H * 0.87, W * 0.65, H * 0.13), /binh luan|comment|noi gi|say something/);
+    if (ln) { tapLine(ln); return true; }
+    return false;
+}
+// nút Gửi = nút bấm được nằm bên phải ô nhập, cùng hàng
+function sendButton(et) {
+    var eb = et.bounds(), best = null;
+    clickable(true).find().forEach(function (n) {
+        var b = n.bounds();
+        if (b.left >= eb.right - 30 && Math.abs(b.centerY() - eb.centerY()) < eb.height() &&
+            (!best || b.left < best.bounds().left)) best = n;
+    });
+    return best || a11y(descMatches(/^(Gửi|Send|Đăng|Post)$/)) || a11y(textMatches(/^(Gửi|Send|Đăng)$/));
+}
+function sendComment(msg) {
+    var et = commentBox();
+    if (!et) {
+        if (!openCommentBox()) return "không thấy ô \"Thêm bình luận\"";
+        et = waitFor(commentBox, 1500);
+        if (!et) return "bấm ô bình luận nhưng không mở ra ô nhập";
+    }
+    if (!et.setText(msg)) return "không điền được chữ vào ô";
+    var ok = false;
+    try { ok = et.performAction(IME_ENTER); } catch (e) { ok = false; }
+    if (ok) {
+        sleep(120);
+        var et2 = commentBox();
+        if (et2 && String(et2.text()) == msg) ok = false;   // phím Enter không gửi -> chữ vẫn còn
+    }
+    if (!ok) {
+        var sb = sendButton(commentBox() || et);
+        if (!sb) return "không thấy nút Gửi";
+        tap(sb);
+    }
+    return true;
+}
+
+function commentLoop(cfg) {
+    running = true;
+    openFloat();
+    status("Mở live TikTok — bắt đầu bình luận mỗi " + (cfg.every / 1000) + "s");
+    waitFor(inTikTok, 60000);
+    var i = 0, n = 0, fail = 0, last = "";
+    while (running) {
+        var tl = Date.now();
+        if (!inTikTok()) { status("Đang ngoài TikTok — chờ"); sleep(300); continue; }
+        var r;
+        try { r = sendComment(cfg.msgs[i % cfg.msgs.length]); } catch (e) { r = String(e); }
+        if (r === true) {
+            n++; i++; fail = 0;
+            status("💬 Đã gửi " + n + " bình luận (" + (Date.now() - tl) + "ms/lần)");
+        } else {
+            fail++;
+            var m = "Chưa gửi được: " + r + (fail >= 5 ? " — có thể bị TikTok chặn/giới hạn" : "");
+            if (m != last) { status(m); last = m; }
+        }
+        var wait = cfg.every - (Date.now() - tl);
+        if (wait > 0) sleep(wait);
+    }
+    finish("Đã dừng bình luận — gửi " + n + " lần");
 }
 
 function diagWindows() {
