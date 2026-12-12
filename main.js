@@ -1,7 +1,7 @@
 "ui";
 // Săn Deal — canh 1 sản phẩm trong danh sách live TikTok Shop, đủ điều kiện thì mua.
 // Chỉ thao tác giao diện như người bấm. Dừng khi đã sang app MoMo (người dùng tự xác nhận).
-var VERSION = "0.7.1";
+var VERSION = "0.7.2";
 var TIKTOK = ["com.ss.android.ugc.trill", "com.zhiliaoapp.musically"];
 var MOMO = "com.mservice.momotransfer";
 var DIR = context.getFilesDir().getAbsolutePath() + "/sandeal/diag/";
@@ -760,48 +760,46 @@ function hunt(cfg) {
 // Ô nhập (EditText) chỉ hiện sau khi bấm vào "Thêm bình luận..." ở góc trái dưới của live.
 var IME_ENTER = 16908372;   // android.R.id.accessibilityActionImeEnter (Android 11+)
 function commentBox() { return a11y(className("android.widget.EditText")); }
+// Live TikTok (đo trên máy 12/12): ô "Nhập..." (TextView id hbz trong FrameLayout is7) ở đáy ~0.95H
 function openCommentBox() {
-    var n = a11y(textMatches(/.*([Bb]ình luận|[Cc]omment|[Nn]ói gì đó|[Ss]ay something).*/)) ||
-            a11y(descMatches(/.*([Bb]ình luận|[Cc]omment|[Nn]ói gì đó|[Ss]ay something).*/));
-    // chỉ nhận ô ở sát đáy (~0.93H) — tránh bấm nhầm dòng chat có chữ "bình luận"
+    var n = a11y(id("hbz")) ||
+            a11y(textMatches(/^(Nhập|Bình luận|Thêm bình luận|Nói gì đó|Add comment|Say something).*/));
+    // chỉ nhận ô ở sát đáy — tránh bấm nhầm dòng chat
     if (n) { var b = n.bounds(); if (b.centerY() > H * 0.86) { tap(n); return true; } }
     // không đọc được bằng Trợ năng -> đọc chữ góc trái dưới
     if (!ensureCapture()) return false;
-    var ln = findLine(ocrRegion(shot(), 0, H * 0.87, W * 0.65, H * 0.13), /binh luan|comment|noi gi|say something/);
+    var ln = findLine(ocrRegion(shot(), 0, H * 0.88, W * 0.6, H * 0.12), /^nhap|binh luan|comment|noi gi|say something/);
     if (ln) { tapLine(ln); return true; }
     return false;
 }
-// nút Gửi = nút bấm được nằm bên phải ô nhập, cùng hàng
+// Nút Gửi = nút NGOÀI CÙNG BÊN PHẢI của hàng ô nhập (id w43, có mũi tên w4e khi đã có chữ).
+// Hai nút ở giữa (qlq, ql7) là biểu tượng cảm xúc/quà — không bấm.
 function sendButton(et) {
+    var g = a11y(id("w43"));
+    if (g) return g;
     var eb = et.bounds(), best = null;
     clickable(true).find().forEach(function (n) {
         var b = n.bounds();
-        if (b.left >= eb.right - 30 && Math.abs(b.centerY() - eb.centerY()) < eb.height() &&
-            (!best || b.left < best.bounds().left)) best = n;
+        if (b.left >= eb.right - 30 && Math.abs(b.centerY() - eb.centerY()) < eb.height() * 1.5 &&
+            (!best || b.right > best.bounds().right)) best = n;
     });
-    return best || a11y(descMatches(/^(Gửi|Send|Đăng|Post)$/)) || a11y(textMatches(/^(Gửi|Send|Đăng)$/));
+    return best;
 }
+function boxText() { var e = commentBox(); return e ? String(e.text() || "") : null; }
 function sendComment(msg) {
     var et = commentBox();
     if (!et) {
-        if (!openCommentBox()) return "không thấy ô \"Thêm bình luận\"";
+        if (!openCommentBox()) return "không thấy ô \"Nhập...\" ở đáy live";
         et = waitFor(commentBox, 1500);
-        if (!et) return "bấm ô bình luận nhưng không mở ra ô nhập";
+        if (!et) return "bấm ô Nhập nhưng không mở ra ô gõ chữ";
     }
     if (!et.setText(msg)) return "không điền được chữ vào ô";
-    var ok = false;
-    try { ok = et.performAction(IME_ENTER); } catch (e) { ok = false; }
-    if (ok) {
-        sleep(120);
-        var et2 = commentBox();
-        if (et2 && String(et2.text()) == msg) ok = false;   // phím Enter không gửi -> chữ vẫn còn
-    }
-    if (!ok) {
-        var sb = sendButton(commentBox() || et);
-        if (!sb) return "không thấy nút Gửi";
-        tap(sb);
-    }
-    return true;
+    var sb = waitFor(function () { return boxText() == msg ? sendButton(commentBox() || et) : null; }, 600);
+    if (sb) tap(sb);
+    else { try { et.performAction(IME_ENTER); } catch (e) { return "không thấy nút Gửi"; } }
+    // gửi được thì ô trống lại (hoặc đóng)
+    if (waitFor(function () { var t = boxText(); return t === null || t == "" || t != msg; }, 800)) return true;
+    return "đã bấm Gửi nhưng chữ vẫn còn (bị chặn/giới hạn?)";
 }
 
 function commentLoop(cfg) {
